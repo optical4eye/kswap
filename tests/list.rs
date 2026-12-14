@@ -24,9 +24,46 @@ fn list(home: &Path) -> Command {
     cli.arg("list")
         .env("HOME", home)
         .env_remove("KSWAP_CONFIG")
+        .env_remove("XDG_CONFIG_HOME")
         .env_remove("KSWAP_SESSION")
         .env_remove("KUBECONFIG");
     cli
+}
+
+#[test]
+fn settings_follow_xdg_config_home_and_fall_back_to_home_config() {
+    let home = home();
+    let xdg = home.path().join("xdg");
+    write_context(&home.path().join(".kube/config"), "from-built-in-defaults");
+    for (directory, context) in [
+        (home.path().join(".config/kswap"), "from-home"),
+        (xdg.join("kswap"), "from-xdg"),
+    ] {
+        write_context(&directory.join("source.yaml"), context);
+        fs::write(
+            directory.join("kswap.yaml"),
+            "kubeconfig: {include: [source.yaml]}\n",
+        )
+        .unwrap();
+    }
+
+    for (xdg_home, expected) in [
+        (None, "from-home"),
+        (Some(Path::new("")), "from-home"),
+        (Some(Path::new("xdg")), "from-home"),
+        (Some(home.path()), "from-built-in-defaults"),
+        (Some(xdg.as_path()), "from-xdg"),
+    ] {
+        let mut command = list(home.path());
+        command.current_dir(home.path());
+        if let Some(path) = xdg_home {
+            command.env("XDG_CONFIG_HOME", path);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{xdg_home:?}: {output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains(expected), "{xdg_home:?}: {stdout}");
+    }
 }
 
 #[test]
@@ -53,6 +90,7 @@ fn configured_settings_path_overrides_the_default() {
     ] {
         let output = list(home.path())
             .current_dir(home.path())
+            .env("XDG_CONFIG_HOME", home.path().join(".config"))
             .env("KSWAP_CONFIG", path)
             .output()
             .unwrap();
