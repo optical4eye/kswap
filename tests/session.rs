@@ -351,6 +351,90 @@ fn start_shell(
 
 #[cfg(target_os = "linux")]
 #[test]
+fn picker_reloads_the_selected_source_before_switching() {
+    use std::io::{BufRead, BufReader, Write};
+
+    let original = r#"apiVersion: v1
+kind: Config
+contexts:
+  - name: local
+    context: {cluster: test}
+  - name: staging
+    context: {cluster: test, namespace: monitoring}
+clusters:
+  - name: test
+    cluster: {server: https://127.0.0.1:6443}
+"#;
+    let updated = original
+        .replace("monitoring", "updated")
+        .replace("6443", "7443");
+    let removed = original.replace("staging", "renamed");
+    for (replacement, should_switch) in [
+        (Some(updated.as_str()), true),
+        (Some(removed.as_str()), false),
+        (Some("contexts: ["), false),
+        (None, false),
+    ] {
+        let home = test_home();
+        let settings_dir = home.path().join(".config/kswap");
+        fs::create_dir_all(&settings_dir).unwrap();
+        let source = settings_dir.join("source.yaml");
+        fs::write(&source, original).unwrap();
+        fs::write(
+            settings_dir.join("kswap.yaml"),
+            "kubeconfig: {include: [source.yaml]}\n",
+        )
+        .unwrap();
+        fs::write(
+            home.path().join(".bashrc"),
+            r#"set -e
+stty cols 100 rows 24
+cp "$KUBECONFIG" "$HOME/before"
+cp "$KSWAP_SESSION/session.lock" "$HOME/before-lock"
+if "$KSWAP_BIN" ctx; then
+    test "$("$KSWAP_BIN" current)" = $'staging\tupdated'
+    grep -Fq 'https://127.0.0.1:7443' "$KUBECONFIG"
+    touch "$HOME/switched"
+else
+    cmp "$HOME/before" "$KUBECONFIG"
+    cmp "$HOME/before-lock" "$KSWAP_SESSION/session.lock"
+    test "$("$KSWAP_BIN" current)" = $'local\tdefault'
+fi
+exit
+"#,
+        )
+        .unwrap();
+
+        let mut child = start_shell("/bin/bash", "local", home.path(), home.path());
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut frame = Vec::new();
+        while !frame.ends_with(b" Quit") {
+            assert_ne!(stdout.read_until(b't', &mut frame).unwrap(), 0);
+        }
+        assert!(String::from_utf8_lossy(&frame).contains("staging"));
+        assert_eq!(fs::read_to_string(&source).unwrap(), original);
+        match replacement {
+            Some(contents) => fs::write(&source, contents).unwrap(),
+            None => fs::remove_file(&source).unwrap(),
+        }
+        let stdin = child.stdin.as_mut().unwrap();
+        stdin.write_all(b"\x1b[B\r").unwrap();
+        std::io::copy(&mut stdout, &mut frame).unwrap();
+        assert!(
+            child.wait().unwrap().success(),
+            "{replacement:?}: {}",
+            String::from_utf8_lossy(&frame)
+        );
+        assert_eq!(home.path().join("switched").exists(), should_switch);
+        match replacement {
+            Some(contents) => assert_eq!(fs::read_to_string(&source).unwrap(), contents),
+            None => assert!(!source.exists()),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn groups_require_confirmation_from_the_picker_and_direct_cli() {
     use std::io::{BufReader, Read, Write};
 
