@@ -1,6 +1,9 @@
 # Options are catppuccin-mocha, tokyo-night, and dracula.
 theme: catppuccin-mocha
 
+# Print the selected context and any configured namespace to stderr.
+show_switch_message: false
+
 kubeconfig:
   include:
     - ~/.kube/config

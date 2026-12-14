@@ -270,6 +270,10 @@ fn picker_restores_the_terminal_after_cancel_and_before_launch() {
         child.stdin.as_mut().unwrap().write_all(keys).unwrap();
     }
     stdout.read_to_end(&mut transcript).unwrap();
+    let screen = String::from_utf8_lossy(&transcript);
+    assert_eq!(screen.matches("Switched to context").count(), 2);
+    assert!(screen.contains(r#"Switched to context "dev"."#));
+    assert!(screen.contains(r#"Switched to context "staging" (namespace: "monitoring")."#));
     assert!(
         child.wait().unwrap().success(),
         "{}",
