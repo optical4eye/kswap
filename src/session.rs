@@ -6,7 +6,7 @@ use std::mem::DropGuard;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus};
+use std::process::{Child, Command, ExitStatus};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -126,11 +126,6 @@ impl Session {
 
     fn active(&self) -> io::Result<(ContextId, String, OsString)> {
         self.guard.lock_shared()?;
-        self.active_locked()
-    }
-
-    // The caller holds the shared read lock or the exclusive switch lock.
-    fn active_locked(&self) -> io::Result<(ContextId, String, OsString)> {
         let state = self.state()?;
         let mut file = Self::file(&self.directory, CONFIG, OFlags::RDONLY)?;
         let identity = state.identity(&file)?;
@@ -148,28 +143,6 @@ impl Session {
             ));
         }
         Ok((identity.context(), namespace.to_owned(), state.sources))
-    }
-
-    fn verify_switch_locked(&self, expected: &ContextId, namespace: &str) -> io::Result<()> {
-        let (actual, actual_namespace, _) = self.active_locked().map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!(
-                    "cannot verify session after switching to {:?}: {error}",
-                    expected.name
-                ),
-            )
-        })?;
-        if actual != *expected || actual_namespace != namespace {
-            return Err(io::Error::new(
-                ErrorKind::InvalidData,
-                format!(
-                    "session switch mismatch: expected {:?} from {:?} (namespace {namespace:?}), found {:?} from {:?} (namespace {actual_namespace:?})",
-                    expected.name, expected.source, actual.name, actual.source,
-                ),
-            ));
-        }
-        Ok(())
     }
 }
 
@@ -351,7 +324,6 @@ fn activate_context(
         if !confirm(&id)? {
             return Ok(None);
         }
-        let (_, namespace) = current_selection(&config)?;
         session.guard.lock()?;
         let state = session.state()?;
         let current = Session::file(&session.directory, CONFIG, OFlags::RDONLY)?;
@@ -362,10 +334,31 @@ fn activate_context(
             &config,
             Some(state.identity(&current)?.clone()),
         )?;
-        session.verify_switch_locked(&id, namespace)?;
+        drop(session);
+        report_switch(settings, &config);
         return Ok(None);
     }
     start_session(settings, prepare, confirm)
+}
+
+fn report_switch(settings: &Settings, config: &Kubeconfig) {
+    if !settings.show_switch_message {
+        return;
+    }
+    let Some(context) = config.contexts.first() else {
+        return;
+    };
+    let name = &context.name;
+    let namespace = context
+        .context
+        .as_ref()
+        .and_then(|context| context.namespace.as_deref())
+        .filter(|namespace| !namespace.is_empty());
+    let mut stderr = io::stderr().lock();
+    let _ = match namespace {
+        Some(ns) => writeln!(stderr, "Switched to context {name:?} (namespace: {ns:?})."),
+        None => writeln!(stderr, "Switched to context {name:?}."),
+    };
 }
 
 fn create_file(directory: &File, name: &str) -> io::Result<File> {
@@ -530,11 +523,7 @@ if [ -n "${ENV-}" ] && [ -r "$ENV" ]; then . "$ENV"; fi
     Ok(command)
 }
 
-fn wait_for_shell(mut command: Command, interrupted: &AtomicUsize) -> io::Result<ExitStatus> {
-    if let Some(signal) = Signal::from_named_raw(interrupted.load(Ordering::Relaxed) as i32) {
-        return Ok(ExitStatus::from_raw(signal.as_raw()));
-    }
-    let mut child = command.spawn()?;
+fn wait_for_shell(mut child: Child, interrupted: &AtomicUsize) -> io::Result<ExitStatus> {
     let mut deadline = None;
     loop {
         if let Some(status) = child.try_wait()? {
@@ -615,11 +604,16 @@ fn start_session(
     let shell = env::var_os("SHELL")
         .filter(|shell| !shell.is_empty())
         .unwrap_or_else(|| "/bin/sh".into());
-    let shell = interactive_shell(&shell, directory.path(), &fd, &kubeconfig)?;
+    let mut shell = interactive_shell(&shell, directory.path(), &fd, &kubeconfig)?;
     let guard = create_file(&fd, GUARD)?;
     write_selection(&fd, sources, &id, &config, None)?;
 
-    let status = wait_for_shell(shell, &interrupted);
+    if let Some(signal) = Signal::from_named_raw(interrupted.load(Ordering::Relaxed) as i32) {
+        return Ok(Some(ExitStatus::from_raw(signal.as_raw())));
+    }
+    let child = shell.spawn()?;
+    report_switch(settings, &config);
+    let status = wait_for_shell(child, &interrupted);
     let cleanup = guard.lock().and_then(|()| directory.close());
     let status = status?;
     cleanup?;
@@ -665,28 +659,6 @@ mod tests {
         let id = config.identify("dev").unwrap();
         write_selection(&directory, sources, &id, &config.select(&id).unwrap(), None).unwrap();
         (temporary, Session { directory, guard })
-    }
-
-    #[test]
-    fn switch_verification_checks_context_source_and_namespace() {
-        let (_temporary, session) = fixture_session();
-        session.guard.lock().unwrap();
-        let dev = session.state().unwrap().selected.context();
-        session.verify_switch_locked(&dev, "default").unwrap();
-        let mut other_source = dev.clone();
-        other_source.source = "tests/fixtures/b.yaml".into();
-        let mut staging = dev.clone();
-        staging.name = "staging".into();
-        for (expected, namespace) in [
-            (&dev, "monitoring"),
-            (&other_source, "default"),
-            (&staging, "default"),
-        ] {
-            let error = session
-                .verify_switch_locked(expected, namespace)
-                .unwrap_err();
-            assert!(error.to_string().contains("session switch mismatch"));
-        }
     }
 
     #[test]

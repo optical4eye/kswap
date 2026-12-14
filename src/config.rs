@@ -22,6 +22,7 @@ const MATCH: MatchOptions = MatchOptions {
 #[serde(default, deny_unknown_fields)]
 struct Config {
     kubeconfig: KubeconfigSettings,
+    show_switch_message: Option<bool>,
     theme: Theme,
     #[serde(deserialize_with = "ordered_groups")]
     groups: Vec<(String, GroupSettings)>,
@@ -85,6 +86,7 @@ pub(crate) struct Settings {
     config_file: PathBuf,
     kubeconfig: KubeconfigSettings,
     pub(crate) groups: Vec<Group>,
+    pub(crate) show_switch_message: bool,
     pub(crate) theme: &'static Palette,
 }
 
@@ -176,6 +178,7 @@ impl Settings {
             home,
             config_file,
             kubeconfig: config.kubeconfig,
+            show_switch_message: config.show_switch_message.unwrap_or(true),
             groups,
             theme: config.theme.palette(),
         })
