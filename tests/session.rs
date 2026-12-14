@@ -925,6 +925,16 @@ snapshot_sources() {
 }
 snapshot_sources > source-baseline
 printf '%s\n' "$KUBECONFIG" > first-path
+cp "$KUBECONFIG" before-switch
+cp "$KSWAP_SESSION/session.lock" before-lock
+for config in "" "$HOME/outside.yaml" "$KUBECONFIG:$HOME/outside.yaml"; do
+    if KUBECONFIG="$config" "$KSWAP_BIN" ctx staging 2> switch-error; then exit 81; fi
+    grep -Fq 'KUBECONFIG does not point' switch-error
+done
+if env -u KUBECONFIG "$KSWAP_BIN" ctx staging 2> switch-error; then exit 82; fi
+grep -Fq 'KUBECONFIG does not point' switch-error
+cmp before-switch "$KUBECONFIG"
+cmp before-lock "$KSWAP_SESSION/session.lock"
 "$KSWAP_BIN" list > contexts
 snapshot_sources > source-after
 cmp source-baseline source-after
