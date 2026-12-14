@@ -295,7 +295,11 @@ pub(crate) fn pick_with_settings(
         session.as_ref().map(|(id, _, _)| id),
     );
     with_terminal(|terminal| choose(terminal, &picker, &settings.groups))?
-        .map(|id| config.select(&id).map(|config| (id, config)))
+        .map(|id| {
+            // The source may have changed while the picker was open.
+            let config = Sources::load(id.source.as_os_str())?.select(&id)?;
+            Ok((id, config))
+        })
         .transpose()
 }
 

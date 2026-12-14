@@ -51,7 +51,7 @@ The namespace comes from the selected kubeconfig context. Run `exit` or press Ct
 
 ## Configuration
 
-The default configuration file is `~/.config/kswap/kswap.yaml`. The app works without it and looks for `~/.kube/config` and YAML files directly under `~/.kube/` and `~/.kube/configs/`. See the [example configuration](kswap.yaml) for all settings.
+If `XDG_CONFIG_HOME` is an absolute path, kswap looks for `$XDG_CONFIG_HOME/kswap/kswap.yaml`. If the variable is unset, empty, or relative, kswap looks for `~/.config/kswap/kswap.yaml`. If the selected file is missing, kswap uses its built-in settings and looks for `~/.kube/config` and YAML files directly under `~/.kube/` and `~/.kube/configs/`. See the [example configuration](kswap.yaml) for all settings.
 
 ```yaml
 theme: tokyo-night

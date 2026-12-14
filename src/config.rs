@@ -130,7 +130,11 @@ impl Settings {
             .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "set HOME to locate kswap.yaml"))?;
         let override_path = env::var_os("KSWAP_CONFIG");
         let config_file = match override_path.as_deref().map(Path::new) {
-            None => home.join(".config/kswap/kswap.yaml"),
+            None => env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .unwrap_or_else(|| home.join(".config"))
+                .join("kswap/kswap.yaml"),
             Some(path) if path.as_os_str().is_empty() => {
                 return Err(io::Error::new(
                     ErrorKind::InvalidInput,

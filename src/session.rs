@@ -126,6 +126,11 @@ impl Session {
 
     fn active(&self) -> io::Result<(ContextId, String, OsString)> {
         self.guard.lock_shared()?;
+        self.active_locked()
+    }
+
+    // The caller holds the shared read lock or the exclusive switch lock.
+    fn active_locked(&self) -> io::Result<(ContextId, String, OsString)> {
         let state = self.state()?;
         let mut file = Self::file(&self.directory, CONFIG, OFlags::RDONLY)?;
         let identity = state.identity(&file)?;
@@ -134,9 +139,37 @@ impl Session {
         let config = serde_saphyr::from_str(&contents).map_err(|_| invalid_session())?;
         let (name, namespace) = current_selection(&config)?;
         if name != identity.name {
-            return Err(invalid_session());
+            return Err(io::Error::new(
+                ErrorKind::PermissionDenied,
+                format!(
+                    "invalid kswap session: expected context {:?}, found {name:?}",
+                    identity.name
+                ),
+            ));
         }
         Ok((identity.context(), namespace.to_owned(), state.sources))
+    }
+
+    fn verify_switch_locked(&self, expected: &ContextId, namespace: &str) -> io::Result<()> {
+        let (actual, actual_namespace, _) = self.active_locked().map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "cannot verify session after switching to {:?}: {error}",
+                    expected.name
+                ),
+            )
+        })?;
+        if actual != *expected || actual_namespace != namespace {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                format!(
+                    "session switch mismatch: expected {:?} from {:?} (namespace {namespace:?}), found {:?} from {:?} (namespace {actual_namespace:?})",
+                    expected.name, expected.source, actual.name, actual.source,
+                ),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -306,11 +339,19 @@ fn activate_context(
 ) -> io::Result<Option<ExitStatus>> {
     if let Some(path) = env::var_os("KSWAP_SESSION") {
         let session = Session::open(Path::new(&path), OFlags::RDWR)?;
+        let expected_path = Path::new(&path).join(CONFIG);
+        if env::var_os("KUBECONFIG").as_deref() != Some(expected_path.as_os_str()) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "KUBECONFIG does not point exclusively to the active kswap session. Check 'kswap current --show-path' before switching",
+            ));
+        }
         let sources = session.state()?.sources;
         let (id, config) = prepare(&sources)?;
         if !confirm(&id)? {
             return Ok(None);
         }
+        let (_, namespace) = current_selection(&config)?;
         session.guard.lock()?;
         let state = session.state()?;
         let current = Session::file(&session.directory, CONFIG, OFlags::RDONLY)?;
@@ -321,6 +362,7 @@ fn activate_context(
             &config,
             Some(state.identity(&current)?.clone()),
         )?;
+        session.verify_switch_locked(&id, namespace)?;
         return Ok(None);
     }
     start_session(settings, prepare, confirm)
@@ -623,6 +665,28 @@ mod tests {
         let id = config.identify("dev").unwrap();
         write_selection(&directory, sources, &id, &config.select(&id).unwrap(), None).unwrap();
         (temporary, Session { directory, guard })
+    }
+
+    #[test]
+    fn switch_verification_checks_context_source_and_namespace() {
+        let (_temporary, session) = fixture_session();
+        session.guard.lock().unwrap();
+        let dev = session.state().unwrap().selected.context();
+        session.verify_switch_locked(&dev, "default").unwrap();
+        let mut other_source = dev.clone();
+        other_source.source = "tests/fixtures/b.yaml".into();
+        let mut staging = dev.clone();
+        staging.name = "staging".into();
+        for (expected, namespace) in [
+            (&dev, "monitoring"),
+            (&other_source, "default"),
+            (&staging, "default"),
+        ] {
+            let error = session
+                .verify_switch_locked(expected, namespace)
+                .unwrap_err();
+            assert!(error.to_string().contains("session switch mismatch"));
+        }
     }
 
     #[test]

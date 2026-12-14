@@ -1,6 +1,12 @@
 *
 !Cargo.toml
 !Cargo.lock
+!README.md
+!LICENSE
+!LICENSE-APACHE
+!kswap.yaml
+!docs/
+!docs/kswap.gif
 !src/
 !src/**
 !tests/
